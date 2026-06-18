@@ -4,30 +4,368 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>المولد الفائق للصور</title>
-    <!-- تشغيل Tailwind CSS مباشرة من الـ CDN -->
+    <!-- Tailwind CSS -->
     <script src="https://cdn.tailwindcss.com"></script>
-    <!-- استدعاء مكتبات React الأساسية لتشغيل الكود في المتصفح -->
-    <script src="https://unpkg.com/react@18/umd/react.development.js" crossorigin></script>
-    <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js" crossorigin></script>
-    <!-- مترجم Babel لتشغيل صيغة JSX -->
+    <!-- React & ReactDOM -->
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+    <!-- Babel -->
     <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
     <style>
-        /* تخصيص شريط التمرير ليناسب التصميم */
         .custom-scrollbar::-webkit-scrollbar { height: 6px; }
         .custom-scrollbar::-webkit-scrollbar-track { background: rgba(0,0,0,0.2); }
         .custom-scrollbar::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.2); border-radius: 4px; }
     </style>
 </head>
-<body class="bg-gradient-to-br from-slate-900 via-gray-900 to-black text-white font-sans">
+<body class="bg-gradient-to-br from-slate-900 via-gray-900 to-black text-white font-sans min-h-screen">
 
     <div id="root"></div>
 
-    <!-- نضع كود الـ React المستودع هنا مع تغيير نوع السكريبت لـ babel -->
     <script type="text/babel">
-        // هنا نقوم بوضع كود الـ App.jsx الذي قمنا بتعديله كاملاً
-        // ملاحظة: تأكد من إزالة سطر الـ import من أعلى الكود لأنه يتم استدعاؤه تلقائياً هنا
+      // 1. استخراج دوال React بطريقة المتصفح (بدل الـ import)
+      const { useState, useEffect, useRef, useMemo } = React;
+
+      // ==========================================
+      // 2. نظام قاعدة البيانات المحلية (IndexedDB)
+      // ==========================================
+      const DB_NAME = 'AI_Studio_Database';
+      const DB_VERSION = 1;
+      const STORE_NAME = 'gallery';
+      let dbInstance = null;
+
+      const openDatabase = async () => {
+        if (dbInstance) return dbInstance;
+        return new Promise((resolve, reject) => {
+          try {
+            const request = indexedDB.open(DB_NAME, DB_VERSION);
+            request.onupgradeneeded = (e) => {
+              const db = e.target.result;
+              if (!db.objectStoreNames.contains(STORE_NAME)) {
+                db.createObjectStore(STORE_NAME, { keyPath: 'id' });
+              }
+            };
+            request.onsuccess = (e) => {
+              dbInstance = e.target.result;
+              resolve(dbInstance);
+            };
+            request.onerror = (e) => reject(e.target.error);
+          } catch (err) { reject(err); }
+        });
+      };
+
+      const saveImage = async (item) => {
+        try {
+          const db = await openDatabase();
+          return new Promise((resolve, reject) => {
+            const transaction = db.transaction([STORE_NAME], 'readwrite');
+            const store = transaction.objectStore(STORE_NAME);
+            const getAllRequest = store.getAll();
+            getAllRequest.onsuccess = () => {
+              let items = getAllRequest.result || [];
+              items.sort((a, b) => a.id - b.id);
+              if (items.length >= 100) {
+                const toDeleteCount = items.length - 99;
+                for (let i = 0; i < toDeleteCount; i++) store.delete(items[i].id);
+              }
+              store.put(item);
+            };
+            transaction.oncomplete = () => resolve(true);
+            transaction.onerror = (e) => reject(e.target.error);
+          });
+        } catch (err) { console.error(err); }
+      };
+
+      const loadImages = async () => {
+        try {
+          const db = await openDatabase();
+          return new Promise((resolve, reject) => {
+            const transaction = db.transaction([STORE_NAME], 'readonly');
+            const store = transaction.objectStore(STORE_NAME);
+            const request = store.getAll();
+            request.onsuccess = () => resolve((request.result || []).sort((a, b) => b.id - a.id));
+            request.onerror = (e) => reject(e.target.error);
+          });
+        } catch (err) { return []; }
+      };
+
+      const deleteImage = async (id) => {
+        try {
+          const db = await openDatabase();
+          return new Promise((resolve, reject) => {
+            const transaction = db.transaction([STORE_NAME], 'readwrite');
+            const store = transaction.objectStore(STORE_NAME);
+            store.delete(id);
+            transaction.oncomplete = () => resolve(true);
+            transaction.onerror = (e) => reject(e.target.error);
+          });
+        } catch (err) { console.error(err); }
+      };
+
+      const fetchWithRetry = async (url, options, retries = 5, delay = 1000) => {
+        try {
+          const response = await fetch(url, options);
+          if (!response.ok) throw new Error(`خطأ: ${response.status}`);
+          return response;
+        } catch (error) {
+          if (retries > 1) {
+            await new Promise(resolve => setTimeout(resolve, delay));
+            return fetchWithRetry(url, options, retries - 1, delay * 2);
+          }
+          throw error;
+        }
+      };
+
+      // ==========================================
+      // 3. الأيقونات
+      // ==========================================
+      const SparklesIcon = ({ size = 20, className }) => <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}><path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"/><path d="m5 3 1 2.5L8.5 6 6 7 5 9.5 4 7 1.5 6 4 5.5z"/><path d="m19 17 1 2.5 2.5.5-2.5 1-1 2.5-1-2.5-2.5-1 2.5-1z"/></svg>;
+      const UploadIcon = ({ size = 20, className }) => <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg>;
+      const XIcon = ({ size = 20, className }) => <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>;
+      const Loader2Icon = ({ size = 20, className }) => <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={`${className} animate-spin`}><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>;
+      const DownloadIcon = ({ size = 20, className }) => <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>;
+      const TrashIcon = ({ size = 18, className }) => <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>;
+      const RefreshIcon = ({ size = 18, className }) => <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>;
+      const ZoomInIcon = ({ size = 20, className }) => <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}><circle cx="11" cy="11" r="8"/><line x1="21" x2="16.65" y1="21" y2="16.65"/><line x1="11" x2="11" y1="8" y2="14"/><line x1="8" x2="14" y1="11" y2="11"/></svg>;
+      const ZoomOutIcon = ({ size = 20, className }) => <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}><circle cx="11" cy="11" r="8"/><line x1="21" x2="16.65" y1="21" y2="16.65"/><line x1="8" x2="14" y1="11" y2="11"/></svg>;
+      const MaximizeIcon = ({ size = 20, className }) => <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}><path d="m15 3 6 6"/><path d="M9 21 3 15"/><path d="M21 3v6h-6"/><path d="M3 21v-6h6"/></svg>;
+      const ChevronLeftIcon = ({ size = 24, className }) => <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}><path d="m15 18-6-6 6-6"/></svg>;
+      const ChevronRightIcon = ({ size = 24, className }) => <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}><path d="m9 18 6-6-6-6"/></svg>;
+      const CheckIcon = ({ size = 18, className }) => <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}><polyline points="20 6 9 17 4 12"/></svg>;
+
+      // ==========================================
+      // 4. مكون التطبيق الأساسي
+      // ==========================================
+      function App() {
+        const [prompt, setPrompt] = useState('');
+        const [uploads, setUploads] = useState({ subject: [], style: [], background: [] });
+        const [previews, setPreviews] = useState({ subject: [], style: [], background: [] });
+        const [dragActive, setDragActive] = useState({ subject: false, style: false, background: false });
+        const [isGenerating, setIsGenerating] = useState(false);
+        const [gallery, setGallery] = useState([]);
+        const [notification, setNotification] = useState(null);
         
-        // [اضغط على Create new file واكتب الكود بالكامل هنا]
+        const [fullscreenIndex, setFullscreenIndex] = useState(null);
+        const [zoomScale, setZoomScale] = useState(1);
+        const [panPosition, setPanPosition] = useState({ x: 0, y: 0 });
+        const [isDragging, setIsDragging] = useState(false);
+        const [dragStart, setDragStart] = useState({ x: 0, y: 0 });
+        const [itemToDelete, setItemToDelete] = useState(null);
+
+        const fileInputRefs = { subject: useRef(null), style: useRef(null), background: useRef(null) };
+        const activeObjectUrls = useRef(new Set());
+        const viewerImageRef = useRef(null);
+
+        const canGenerate = prompt.trim() !== '' || Object.values(uploads).some(arr => arr.length > 0);
+
+        useEffect(() => {
+          loadImages().then(data => setGallery(data));
+          return () => {
+            activeObjectUrls.current.forEach(url => URL.revokeObjectURL(url));
+            activeObjectUrls.current.clear();
+          };
+        }, []);
+
+        const showNotification = (message, type = 'error') => {
+          setNotification({ message, type });
+          setTimeout(() => setNotification(null), 5000);
+        };
+
+        const handleUpload = (e, type, droppedFiles = null) => {
+          const newFiles = Array.from(droppedFiles || e?.target?.files || []);
+          if (!newFiles.length) return;
+          const currentCount = uploads[type].length;
+          const allowedNewCount = Math.min(newFiles.length, 10 - currentCount);
+          
+          if (allowedNewCount === 0) {
+            showNotification(`الحد الأقصى هو 10 صور.`, 'warning');
+            return;
+          }
+
+          const filesToAdd = newFiles.slice(0, allowedNewCount);
+          const newObjectUrls = filesToAdd.map(file => {
+            const url = URL.createObjectURL(file);
+            activeObjectUrls.current.add(url);
+            return url;
+          });
+
+          setUploads(prev => ({ ...prev, [type]: [...prev[type], ...filesToAdd] }));
+          setPreviews(prev => ({ ...prev, [type]: [...prev[type], ...newObjectUrls] }));
+          setDragActive(prev => ({ ...prev, [type]: false }));
+          if (e?.target) e.target.value = '';
+        };
+
+        const removeUpload = (type, indexToRemove) => {
+          const urlToRemove = previews[type][indexToRemove];
+          URL.revokeObjectURL(urlToRemove);
+          activeObjectUrls.current.delete(urlToRemove);
+          setUploads(prev => ({ ...prev, [type]: prev[type].filter((_, index) => index !== indexToRemove) }));
+          setPreviews(prev => ({ ...prev, [type]: prev[type].filter((_, index) => index !== indexToRemove) }));
+        };
+
+        const handleDrag = (e, type, active) => {
+          e.preventDefault(); e.stopPropagation();
+          setDragActive(prev => ({ ...prev, [type]: active }));
+        };
+
+        const handleDrop = (e, type) => {
+          e.preventDefault(); e.stopPropagation();
+          if (e.dataTransfer.files && e.dataTransfer.files[0]) handleUpload(null, type, e.dataTransfer.files);
+          setDragActive(prev => ({ ...prev, [type]: false }));
+        };
+
+        const generateImage = async () => {
+          if (!canGenerate || isGenerating) return;
+          setIsGenerating(true);
+          showNotification('جاري التوليد بدقة فائقة...', 'info');
+          
+          // محاكاة مؤقتة للتوليد لحين إضافة مفتاح API الخاص بك
+          setTimeout(async () => {
+            const newResult = {
+              id: Date.now(),
+              prompt: prompt || 'توليد مبني على المراجع',
+              url: previews.subject[0] || previews.style[0] || 'https://via.placeholder.com/512/1a1a2e/ffffff?text=AI+Generated',
+              timestamp: new Date().toLocaleTimeString('ar-EG'),
+            };
+            await saveImage(newResult);
+            setGallery(prev => [newResult, ...prev]);
+            setIsGenerating(false);
+            showNotification('تم توليد الصورة بنجاح!', 'success');
+          }, 2000);
+        };
+
+        const confirmDelete = async () => {
+          if (!itemToDelete) return;
+          await deleteImage(itemToDelete.id);
+          setGallery(prev => prev.filter(img => img.id !== itemToDelete.id));
+          setItemToDelete(null);
+          showNotification('تم الحذف بنجاح.', 'success');
+        };
+
+        return (
+          <div className="p-4 md:p-8">
+            {notification && (
+              <div className={`fixed top-4 left-4 z-50 px-6 py-3 rounded-lg backdrop-blur-md border shadow-xl flex items-center gap-3 ${
+                notification.type === 'error' ? 'bg-red-500/20 border-red-500/50 text-red-200' : 
+                notification.type === 'success' ? 'bg-green-500/20 border-green-500/50 text-green-200' : 
+                'bg-blue-500/20 border-blue-500/50 text-blue-200'
+              }`}>
+                {notification.type === 'success' ? <CheckIcon /> : <SparklesIcon />}
+                <span>{notification.message}</span>
+              </div>
+            )}
+
+            <div className="max-w-7xl mx-auto space-y-8">
+              <header className="flex items-center gap-3 bg-white/5 backdrop-blur-xl border border-white/10 rounded-2xl p-6 shadow-2xl">
+                <div className="p-3 bg-blue-500/20 rounded-xl border border-blue-500/30">
+                  <SparklesIcon className="text-blue-400" size={28} />
+                </div>
+                <div>
+                  <h1 className="text-2xl font-bold bg-clip-text text-transparent bg-gradient-to-r from-blue-400 to-purple-400">المولد الفائق للصور</h1>
+                  <p className="text-sm text-gray-400 mt-1">توليد الصور مع الحفاظ التام على الملامح</p>
+                </div>
+              </header>
+
+              <main className="grid grid-cols-1 lg:grid-cols-12 gap-8">
+                <div className="lg:col-span-4 space-y-6">
+                  <div className="bg-white/5 backdrop-blur-xl border border-white/10 rounded-2xl p-6 shadow-lg">
+                    <label className="block text-sm font-medium text-gray-300 mb-3">الوصف الأساسي (Prompt)</label>
+                    <textarea
+                      value={prompt} onChange={(e) => setPrompt(e.target.value)}
+                      placeholder="أدخل وصف الصورة هنا..."
+                      className="w-full bg-black/40 border border-white/10 rounded-xl p-4 text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-blue-500/50 resize-none h-32"
+                    />
+                  </div>
+
+                  <div className="bg-white/5 backdrop-blur-xl border border-white/10 rounded-2xl p-6 shadow-lg space-y-6">
+                    {['subject', 'style', 'background'].map((type) => (
+                      <div key={type} className="space-y-3">
+                        <div className="flex justify-between items-center">
+                          <label className="text-sm font-medium text-gray-300 capitalize">
+                            {type === 'subject' ? 'الهوية (Subject)' : type === 'style' ? 'النمط (Style)' : 'الخلفية (Background)'}
+                          </label>
+                          <span className="text-xs text-blue-400 bg-blue-500/10 px-2 py-1 rounded-md">{uploads[type].length}/10</span>
+                        </div>
+                        <div 
+                          onDragEnter={(e) => handleDrag(e, type, true)} onDragLeave={(e) => handleDrag(e, type, false)} onDragOver={(e) => handleDrag(e, type, true)} onDrop={(e) => handleDrop(e, type)}
+                          className={`relative border-2 border-dashed rounded-xl p-6 text-center transition-all ${dragActive[type] ? 'border-blue-500 bg-blue-500/10' : 'border-white/20 hover:border-white/40 bg-black/20'}`}
+                        >
+                          <input type="file" multiple accept="image/*" onChange={(e) => handleUpload(e, type)} className="absolute inset-0 w-full h-full opacity-0 cursor-pointer" disabled={uploads[type].length >= 10}/>
+                          <UploadIcon className="mx-auto text-gray-400 mb-2" />
+                          <p className="text-sm text-gray-400">اسحب الصور أو انقر للرفع</p>
+                        </div>
+                        {previews[type].length > 0 && (
+                          <div className="flex gap-2 overflow-x-auto py-2 custom-scrollbar">
+                            {previews[type].map((url, i) => (
+                              <div key={i} className="relative flex-shrink-0 w-16 h-16 rounded-lg overflow-hidden border border-white/20 group">
+                                <img src={url} className="w-full h-full object-cover" />
+                                <button onClick={() => removeUpload(type, i)} className="absolute inset-0 bg-black/60 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"><TrashIcon className="text-red-400" /></button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                  
+                  <button onClick={generateImage} disabled={!canGenerate || isGenerating} className={`w-full py-4 rounded-xl font-bold text-lg flex items-center justify-center gap-3 transition-all ${!canGenerate || isGenerating ? 'bg-gray-800 text-gray-500 cursor-not-allowed' : 'bg-gradient-to-r from-blue-600 to-purple-600 hover:from-blue-500 hover:to-purple-500 text-white shadow-xl'}`}>
+                    {isGenerating ? <Loader2Icon size={24} /> : <SparklesIcon size={24} />}
+                    {isGenerating ? 'جاري التوليد الفائق...' : 'توليد الصورة'}
+                  </button>
+                </div>
+
+                <div className="lg:col-span-8">
+                  <div className="bg-white/5 backdrop-blur-xl border border-white/10 rounded-2xl p-6 shadow-lg min-h-[600px] flex flex-col">
+                    <h2 className="text-xl font-bold flex items-center gap-2 mb-6 border-b border-white/10 pb-6">
+                      <span className="bg-blue-500/20 text-blue-400 p-2 rounded-lg"><SparklesIcon size={20}/></span> المعرض
+                    </h2>
+                    {gallery.length === 0 ? (
+                      <div className="flex-1 flex items-center justify-center text-gray-500 flex-col gap-4">
+                        <div className="p-6 bg-white/5 rounded-full border border-white/5"><SparklesIcon size={40} className="opacity-50" /></div>
+                        <p>لا توجد صور في المعرض حتى الآن.</p>
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 auto-rows-max">
+                        {gallery.map((item, index) => (
+                          <div key={item.id} className="group relative rounded-xl overflow-hidden bg-black/40 border border-white/10 hover:border-blue-500/50 transition-all shadow-lg">
+                            <div className="aspect-square relative cursor-pointer" onClick={() => { setFullscreenIndex(index); setZoomScale(1); }}>
+                              <img src={item.url} className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105" loading="lazy" />
+                              <div className="absolute inset-0 bg-gradient-to-t from-black/80 to-transparent opacity-0 group-hover:opacity-100 transition-opacity p-4 flex flex-col justify-end"><p className="text-xs text-gray-300 line-clamp-2">{item.prompt}</p></div>
+                            </div>
+                            <div className="p-3 bg-white/5 flex justify-between items-center backdrop-blur-md">
+                              <span className="text-xs text-gray-500">{item.timestamp}</span>
+                              <div className="flex gap-2">
+                                <button onClick={() => setItemToDelete(item)} className="p-2 hover:bg-red-500/20 hover:text-red-400 rounded-lg transition-colors" title="حذف"><TrashIcon size={16} /></button>
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </main>
+            </div>
+
+            {/* Modal الحذف */}
+            {itemToDelete && (
+              <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
+                <div className="bg-gray-900 border border-white/10 p-6 rounded-2xl max-w-sm w-full shadow-2xl">
+                  <h3 className="text-lg font-bold mb-4 text-white">تأكيد الحذف</h3>
+                  <p className="text-gray-400 text-sm mb-6">هل أنت متأكد من رغبتك في الحذف؟</p>
+                  <div className="flex gap-3 justify-end">
+                    <button onClick={() => setItemToDelete(null)} className="px-4 py-2 rounded-lg text-sm bg-white/5 hover:bg-white/10">إلغاء</button>
+                    <button onClick={confirmDelete} className="px-4 py-2 rounded-lg text-sm bg-red-500/80 hover:bg-red-500 text-white">حذف</button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      }
+
+      // 5. أمر التشغيل (Rendering) المهم جداً للمتصفح!
+      const root = ReactDOM.createRoot(document.getElementById('root'));
+      root.render(<App />);
     </script>
 </body>
 </html>
